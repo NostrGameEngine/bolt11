@@ -26,7 +26,9 @@ ext {
 
 
 
-if(System.getenv("SONATYPE_USERNAME") || project.findProperty("sonatypeUsername")){
+apply from: 'gradle/nge-release-repositories.gradle'
+
+if (!ngeReleaseCandidate && (System.getenv("SONATYPE_USERNAME") || project.findProperty("sonatypeUsername"))) {
     nexusPublishing {
         repositories {
             sonatype {
@@ -40,7 +42,8 @@ if(System.getenv("SONATYPE_USERNAME") || project.findProperty("sonatypeUsername"
     }
 }
 
-def projectVersion = System.getenv("VERSION")
+def projectVersion = providers.gradleProperty('releaseVersion')
+        .orElse(providers.environmentVariable('VERSION')).orNull
 if (projectVersion == null || projectVersion.trim().isEmpty()) {
     projectVersion = project.ext.baseVersion
 }
@@ -49,16 +52,17 @@ def projectGroup = System.getenv("GROUP") ?: project.ext.baseGroup
 println "Using project version: ${projectVersion}"
 println "Using project group: ${projectGroup}"
 
-version = projectVersion
+if (ngeReleaseCandidate && !(projectVersion ==~ /[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*/)
+        || ngeReleaseCandidate && (projectVersion =~ /(?i)-(SNAPSHOT|RC)(?:$|[-.])/)) {
+    throw new GradleException('Set -PreleaseVersion to the final artifact version for an RC build')
+}
+version = projectVersion.replaceFirst(/^v(?=[0-9])/, '')
 group   = projectGroup
 
 
 repositories {
-    mavenLocal()
-    mavenCentral()
-    maven {
-        url = uri("https://central.sonatype.com/repository/maven-snapshots")
-    }
+    if (!ngeReleaseCandidate && version.toString().endsWith('-SNAPSHOT')) mavenLocal()
+    ngeDependencyRepositories(delegate, version.toString().endsWith('-SNAPSHOT'))
 }
 
 dependencies {
@@ -136,6 +140,10 @@ afterEvaluate {
             }
         }
         repositories {
+            if (ngeReleaseCandidate) {
+                ngeStagingPublication(delegate)
+                return
+            }
             mavenLocal()
             maven {
                 name = "distFolder"
@@ -185,6 +193,13 @@ afterEvaluate {
 
     tasks.withType(org.gradle.api.publish.maven.tasks.PublishToMavenRepository).configureEach { publishTask ->
         publishTask.finalizedBy(tasks.named("outputCoordinates"))
+    }
+
+    if (ngeReleaseCandidate) {
+        tasks.register('publishReleaseCandidate') {
+            group = 'publishing'
+            dependsOn 'publishAllPublicationsToNgeStagingRepository'
+        }
     }
     tasks.withType(org.gradle.api.publish.maven.tasks.PublishToMavenLocal).configureEach { publishLocalTask ->
         publishLocalTask.finalizedBy(tasks.named("outputCoordinates"))
